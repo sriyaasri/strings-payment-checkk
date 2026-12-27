@@ -1,0 +1,15 @@
+{
+ "method": "phrases",
+ "checked": 80,
+ "of": 80,
+ "tune": {
+  "scamsCaught": "23/24",
+  "scamsPaused": "15/24",
+  "falseAlarms": "1/16"
+ },
+ "held-out": {
+  "scamsCaught": "24/24",
+  "scamsPaused": "14/24",
+  "falseAlarms": "1/16"
+ }
+}
