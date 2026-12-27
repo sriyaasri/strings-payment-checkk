@@ -6,7 +6,8 @@ import { POST } from '../api/analyze.js';
 
 const payment = { payee: 'A', amount: 1000, usual: 5000, newPayee: true }, no = { contacted: false, secret: false, call: false };
 const reply = o => async () => Response.json({ candidates: [{ content: { parts: [{ text: typeof o === 'string' ? o : JSON.stringify(o) }] } }] });
-let ip = 0;
+let ip = 0, calls = 0;
+const bad503 = (url, times) => calls <= times && 503;
 const post = body => POST(new Request('http://x/api/analyze', { method: 'POST', headers: { 'x-forwarded-for': `10.0.0.${++ip}` }, body: typeof body === 'string' ? body : JSON.stringify(body) }));
 async function withFetch(fn, run) {
   const f = globalThis.fetch, k = process.env.GEMINI_API_KEY; globalThis.fetch = fn; process.env.GEMINI_API_KEY = 'test';
@@ -59,6 +60,23 @@ for (const [name, fn, reason] of [
   const b = await (await post({ text: SCAM })).json();
   assert.equal(b.source, 'phrases'); assert.equal(b.reason, reason); assert.ok(b.tactics.length);
 }));
+for (const [name, bad, want] of [
+  ['a busy model, by trying again', url => bad503(url, 1), 2], ['a model that stays busy, with the second model', url => bad503(url, 2), 3],
+  ['a used-up limit, by going straight to the second model', url => url.includes('3.5') && 429, 2]
+]) test(`recovers from ${name}`, () => {
+  calls = 0;
+  return withFetch(async url => { calls++; const s = bad(String(url)); return s ? new Response('', { status: s }) : reply({ type: 'digital_arrest', tactics: [] })(); }, async () => {
+    const b = await (await post({ text: SCAM })).json();
+    assert.equal(b.source, 'gemini'); assert.equal(calls, want);
+  });
+});
+test('a rejected key is not retried', () => {
+  calls = 0;
+  return withFetch(async () => { calls++; return new Response('', { status: 403 }); }, async () => {
+    const b = await (await post({ text: SCAM })).json();
+    assert.equal(b.reason, 'gemini_403'); assert.equal(calls, 1);
+  });
+});
 test('bad requests are refused', async () => {
   assert.equal((await post('nope')).status, 400); assert.equal((await post('null')).status, 400);
   assert.equal((await post({ text: ' ' })).status, 400); assert.equal((await post({ text: 'a'.repeat(6001) })).status, 413);
