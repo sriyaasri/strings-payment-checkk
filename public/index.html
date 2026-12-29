@@ -73,6 +73,16 @@ ul{margin:0;padding-left:20px}li{margin-bottom:8px}
 .msg{overflow-wrap:anywhere}
 .verdict h1{max-width:22ch}
 mark.dot{padding:0;border:0}
+.shots{border:1.5px dashed var(--line);border-radius:12px;padding:16px;margin-bottom:20px}
+.shots p{margin:10px 0 0;color:var(--soft);font-size:15px}
+.shots .bad{color:var(--string);font-weight:500}
+.shots .btn{display:inline-block;padding:9px 16px}
+.shots input{position:absolute;opacity:0;width:1px;height:1px}
+.shots input:focus-visible+.btn{outline:3px solid var(--ink);outline-offset:3px}
+.shots input:disabled+.btn{opacity:.5;cursor:default}
+.thumbs{display:flex;flex-wrap:wrap;gap:8px}
+.thumbs img{height:84px;max-width:120px;object-fit:cover;object-position:top;border:1.5px solid var(--line);border-radius:8px;margin-top:12px}
+.btn:disabled{opacity:.5;cursor:default}
 </style>
 </head>
 <body>
@@ -107,6 +117,7 @@ Me: Will do, paying now.`},
 ];
 const QUESTIONS=[['contacted','Did someone contact you and ask for this payment?'],['secret','Did anyone tell you to keep it private?'],['call','Is someone on the phone with you now?']];
 const HELP='If you have already paid, call 1930 now or report it at cybercrime.gov.in.';
+const MAX_SHOTS=4;
 const app=document.getElementById('app'), picker=document.querySelector('.picker'), $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let index, c, run=0; // run changes on every screen, so a slow reply cannot replace a newer screen
@@ -168,14 +179,49 @@ function find(text,quote){ // ignores case, spacing and quote style
   const m=text.match(new RegExp(re,'i')); return m&&[m.index,m.index+m[0].length];
 }
 function talk(edit){
-  show(`<section class="narrow"><h1>What did they say to you?</h1><p class="lead">${edit?'Paste the messages or type what the caller said. Start each line with “Them:” or “Me:”. Remove names, phone numbers and account numbers first. Google’s AI reads this text.':'These are the messages that led to this payment.'}</p>
-   <form class="sheet" id="f">${edit?`<label class="field">Conversation<textarea name="text" rows="9" maxlength="6000" required placeholder="Them: Your account will be blocked today&#10;Me: What should I do?">${esc(c.text)}</textarea></label>`:chat()}
+  show(`<section class="narrow"><h1>What did they say to you?</h1><p class="lead">${edit?'Add screenshots, paste the messages, or type what the caller said. Google’s AI reads them, so crop or remove names, phone numbers and account numbers first.':'These are the messages that led to this payment.'}</p>
+   <form class="sheet" id="f">${edit?`<div class="shots"><input type="file" id="shots" accept="image/*" multiple><label class="btn quiet" for="shots">Add screenshots</label><div class="thumbs" id="thumbs"></div><p id="shotnote" role="status">Up to ${MAX_SHOTS} at a time, oldest first. You can also paste a picture with Ctrl+V.</p></div>
+    <label class="field">Conversation. Start each line with “Them:” or “Me:”<textarea name="text" rows="9" maxlength="6000" required placeholder="Them: Your account will be blocked today&#10;Me: What should I do?">${esc(c.text)}</textarea></label>`:chat()}
    <div class="actions"><button class="btn" id="go">Check this payment</button>${edit?'':'<button type="button" class="btn quiet" id="edit">Edit messages</button>'}<button type="button" class="btn quiet" id="back">Back</button></div></form></section>`);
-  if(!edit) on('edit',()=>talk(true));
+  if(edit) $('shots').onchange=e=>{const f=[...e.target.files];e.target.value='';addShots(f)}; else on('edit',()=>talk(true));
   on('back',()=>{const t=$('f').elements.text;if(t)c.text=t.value;ask()});
   $('f').onsubmit=e=>{e.preventDefault();const t=e.target.elements.text;
-    if(t){c.text=t.value; if(!parseChat(c.text).some(m=>m.who==='them')){t.setCustomValidity('Add at least one line that starts with “Them:”.');t.reportValidity();t.oninput=()=>t.setCustomValidity('');return}}
+    if(t){c.text=t.value; const wrong=!parseChat(c.text).some(m=>m.who==='them')?'Add at least one line that starts with “Them:”.':c.text.length>6000?'This is too long. Keep the messages about the payment and delete the rest.':'';
+      if(wrong){t.setCustomValidity(wrong);t.reportValidity();t.oninput=()=>t.setCustomValidity('');return}}
     check()};
+}
+// Screenshots become text in the box, so the user can correct it and the quotes can still be checked against it.
+async function addShots(files){
+  const input=$('shots'), note=$('shotnote'), box=$('f').elements.text, go=$('go'), mine=run;
+  if(!files.length||input.disabled) return;
+  const say=(msg,bad)=>{note.textContent=msg;note.classList.toggle('bad',!!bad)};
+  if(files.length>MAX_SHOTS) return say(`Add up to ${MAX_SHOTS} screenshots at a time.`,true);
+  input.disabled=go.disabled=true; say('Reading your screenshots…');
+  try{
+    let images=[];
+    try{ for(const f of files) images.push(...await pieces(f)) }catch{ throw new Error('We could not open that file. Use a PNG or JPG picture.') }
+    if(images.length>8) throw new Error('Those screenshots are too long. Add them one at a time.');
+    let r,data;
+    try{ r=await fetch('/api/read',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({images:images.map(u=>u.split(',')[1])}),signal:AbortSignal.timeout(30000)}); data=await r.json() }
+    catch{ throw new Error('We could not read the screenshot. Try again, or type what they said.') }
+    if(!r.ok) throw new Error(data.error);
+    if(mine!==run) return;
+    box.value=[box.value.trim(),data.text].filter(Boolean).join('\n'); box.setCustomValidity('');
+    for(const u of images){const i=new Image();i.src=u;i.alt='Screenshot you added';$('thumbs').append(i)}
+    say('Done. Check that the text below matches, and that “Them” and “Me” are the right way round. Then press Check this payment.');
+  }catch(e){ if(mine===run) say(e.message,true) }
+  finally{ input.disabled=go.disabled=false }
+}
+// Shrinks pictures before sending. A long scrolling screenshot is cut into overlapping pieces so the words stay readable.
+async function pieces(file){
+  const img=await createImageBitmap(file), w=img.width, tall=Math.max(w*2.4,600), out=[];
+  for(let y=0;;y+=tall*.92){
+    const h=Math.min(tall,img.height-y), k=Math.min(1,1600/Math.max(w,h)), cv=document.createElement('canvas');
+    cv.width=Math.round(w*k); cv.height=Math.max(1,Math.round(h*k));
+    const x=cv.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,cv.width,cv.height); x.drawImage(img,0,y,w,h,0,0,cv.width,cv.height);
+    out.push(cv.toDataURL('image/jpeg',.85));
+    if(y+h>=img.height||out.length>8) return out;
+  }
 }
 async function check(){
   show(`<section class="narrow load" role="status"><h2>Reading the conversation</h2><div class="thread"></div><p>Looking for pressure, secrecy and false claims.</p></section>`);
@@ -225,6 +271,7 @@ function finish(label){
   on('go',()=>start(index));
 }
 CASES.forEach((x,i)=>{const b=document.createElement('button');b.textContent=x.tab;b.onclick=()=>start(i);picker.append(b)});
+addEventListener('paste',e=>{const f=[...e.clipboardData.files].filter(x=>x.type.startsWith('image/'));if(f.length&&$('shots')){e.preventDefault();addShots(f)}});
 addEventListener('resize',()=>{document.querySelector('.evidence svg')?.classList.add('still');strings()});
 start(0);
 </script>
